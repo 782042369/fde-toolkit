@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# 项目原生一键验收脚本模板（按真实技术栈取消注释/填入对应命令）
+# 用法: ./scripts/check.sh [--with-smoke]
+set -u
+set -o pipefail
+
+WITH_SMOKE=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-smoke) WITH_SMOKE=1 ;;
+    -h|--help)
+      echo "用法: ./scripts/check.sh [--with-smoke]"
+      exit 0
+      ;;
+    *) echo "[ERROR] 未知参数: $arg" >&2; exit 2 ;;
+  esac
+done
+
+PASS_CNT=0
+FAIL_CNT=0
+
+run_step() {
+  local name="$1"
+  shift
+  echo ">>> [CHECK] $name"
+  if "$@"; then
+    echo ">>> [PASS]  $name"
+    PASS_CNT=$((PASS_CNT + 1))
+  else
+    echo ">>> [FAIL]  $name" >&2
+    FAIL_CNT=$((FAIL_CNT + 1))
+  fi
+}
+
+# 1. pnpm 锁文件防误提交检查（存在 pnpm-lock.yaml 时拦截 npm/yarn 锁）
+if [ -f "pnpm-lock.yaml" ] || [ -f "frontend/pnpm-lock.yaml" ]; then
+  check_locks() {
+    local bad=""
+    for f in package-lock.json yarn.lock frontend/package-lock.json frontend/yarn.lock; do
+      [ -f "$f" ] && bad="${bad} ${f}"
+    done
+    if [ -n "$bad" ]; then
+      echo "检测到非 pnpm 锁文件:${bad}（前端请统一使用 pnpm）" >&2
+      return 1
+    fi
+    return 0
+  }
+  run_step "pnpm-lock-hygiene" check_locks
+fi
+
+# 2. 按项目实际栈取消注释并填入对应命令（优先集成/验收测试）
+# run_step "frontend-typecheck" bash -c "cd frontend && pnpm exec tsc --noEmit"
+# run_step "frontend-lint"      bash -c "cd frontend && pnpm lint"
+# run_step "frontend-test"      bash -c "cd frontend && pnpm test -- --run"
+# run_step "backend-typecheck"  bash -c "cd backend && uv run pyright"
+# run_step "backend-lint"       bash -c "cd backend && uv run ruff check ."
+# run_step "backend-test"       bash -c "cd backend && uv run pytest -q"
+
+# 3. 改动源码超 1000 行提醒（不阻塞，仅早发现大文件）
+if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git diff --name-only --diff-filter=AM 2>/dev/null | while IFS= read -r f; do
+    case "$f" in
+      *.ts|*.tsx|*.js|*.jsx|*.py|*.go|*.rs|*.vue)
+        if [ -f "$f" ]; then
+          lines="$(wc -l < "$f" | tr -d ' ')"
+          [ "$lines" -gt 1000 ] && echo ">>> [WARN]  超过 1000 行: $f (${lines} 行)"
+        fi
+        ;;
+    esac
+  done
+fi
+
+# 4. 可选运行态冒烟（--with-smoke 时触发）
+if [ "$WITH_SMOKE" -eq 1 ] && [ -x "scripts/smoke-runtime.sh" ]; then
+  run_step "runtime-smoke" bash scripts/smoke-runtime.sh
+fi
+
+echo "=== 汇总: PASS=${PASS_CNT} FAIL=${FAIL_CNT} ==="
+[ "$FAIL_CNT" -eq 0 ]

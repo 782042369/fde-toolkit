@@ -1,0 +1,220 @@
+# > 按需参考素材：使用前必须把 files 路径改为项目真实目录，或优先转为项目原生 ESLint/Ruff 规则，切勿未改路径盲目挂载。
+# ==============================================================================
+# FDE Anti-Slop & Architecture Boundary ast-grep Rule Set (v2.6 — TS/JS + Python)
+# ------------------------------------------------------------------------------
+# 设计原则（遵循 @poteto Trust Pyramid L2 & Shift Left）：
+#   1. 同时兼容单仓 (src/*) 与前后端分离仓 (backend/src/*, frontend/src/*)；
+#   2. 每条规则采用新版 ast-grep 精准 context + selector，报错直接写明「正确替代写法」；
+#   3. 覆盖 FDE 现场最高频的 4 类 AI Slop 与架构越界故障：
+#      - 跨层越界导入（绿色探索区绕过黄色 ACL 直连客户底层 DB/老系统）
+#      - 裸 catch / 裸 except 吞掉异常（静默失败导致线上难排查）
+#      - 硬编码密钥、Token 或生产环境域名/端点
+#      - 无超时网络调用（上游客户老系统挂起拖垮整个 Agent 队列）
+# 使用方式：
+#   ast-grep scan --rule guardrails/ast-grep-rules.yml .
+# ==============================================================================
+
+---
+# ==============================================================================
+# [规则组 1] 禁止跨层越界导入（绿区 Workflows/UI 必须经由黄区 ACL）
+# ==============================================================================
+id: fde-ts-no-cross-layer-db-in-green
+language: TypeScript
+severity: error
+files:
+  - "backend/src/features/**"
+  - "backend/src/workflows/**"
+  - "backend/src/prompts/**"
+  - "frontend/src/**"
+  - "src/features/**"
+  - "src/workflows/**"
+  - "src/ui/**"
+  - "src/prompts/**"
+message: >-
+  [架构越界] 绿色探索区禁止直接导入数据库/ORM/底层客户端（如 prisma/pg/mysql2/ioredis/legacy-sdk）。
+  正确替代写法：请通过黄色防腐层 `src/acl/`（或 `backend/src/acl/`）暴露的强类型 Repository 或 Adapter 接口访问外部数据，确保出入口经过 Schema 校验。
+rule:
+  kind: import_statement
+  has:
+    kind: string
+    stopBy: end
+    regex: "['\"](@prisma/client|prisma|pg|mysql2|ioredis|mongodb|.*/legacy/.*|.*/db/.*)['\"]"
+
+---
+id: fde-py-no-cross-layer-db-in-green
+language: Python
+severity: error
+files:
+  - "backend/src/features/**"
+  - "backend/src/workflows/**"
+  - "backend/src/prompts/**"
+  - "src/features/**"
+  - "src/workflows/**"
+  - "src/ui/**"
+  - "src/prompts/**"
+message: >-
+  [架构越界] Python 绿色探索区禁止直接导入底层 DB 驱动或客户旧系统客户端（psycopg/pymysql/sqlalchemy/legacy）。
+  正确替代写法：请在 `src/acl/`（或 `backend/src/acl/`）下封装带 Pydantic 校验的 Adapter 函数，并在绿区中只导入 `acl.<domain>`。
+rule:
+  any:
+    - pattern: import $MOD
+    - pattern: from $MOD import $$$NAMES
+constraints:
+  MOD:
+    regex: "^(psycopg|psycopg2|pymysql|sqlalchemy|pymongo|redis|.*\\.db\\b|.*\\.legacy\\b|.*legacy.*)$"
+
+---
+# ==============================================================================
+# [规则组 2] 禁止裸 catch / 裸 except 静默吞异常（杜绝 AI 用 try/catch 掩盖根因）
+# ==============================================================================
+id: fde-ts-no-empty-catch
+language: TypeScript
+severity: error
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: >-
+  [防 Slop] 禁止空的 catch 块静默吞掉异常。
+  正确替代写法：记录带上下文的结构化错误日志 `logger.error({ err, context })` 后重新抛出，或返回显式 Result/判别联合错误类型 `{ ok: false, error }`。
+rule:
+  pattern:
+    context: "try {} catch ($ERR) {}"
+    selector: catch_clause
+
+---
+id: fde-ts-no-swallow-catch-return-null
+language: TypeScript
+severity: warning
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: >-
+  [防 Slop] 禁止在 catch 中不打日志直接 return null/undefined/[] 掩盖上游故障。
+  正确替代写法：先调用 `logger.warn`/`logger.error` 记录结构化异常并上报指标，再显式返回带原因的降级结构或抛出领域异常。
+rule:
+  any:
+    - pattern:
+        context: "try {} catch ($ERR) { return null; }"
+        selector: catch_clause
+    - pattern:
+        context: "try {} catch ($ERR) { return undefined; }"
+        selector: catch_clause
+    - pattern:
+        context: "try {} catch ($ERR) { return []; }"
+        selector: catch_clause
+
+---
+id: fde-py-no-bare-or-silent-except
+language: Python
+severity: error
+ignores:
+  - "tests/**"
+  - "backend/tests/**"
+  - "**/*_test.py"
+message: >-
+  [防 Slop] 禁止裸 `except:` 或 `except Exception: pass` 静默吞掉异常。
+  正确替代写法：捕获具体异常类型（如 `except (httpx.TimeoutException, ValueError) as exc:`），使用 `logger.exception("...", extra=...)` 记录后重新 raise 或返回显式错误对象。
+rule:
+  any:
+    - pattern: |
+        try:
+            $$$BODY
+        except:
+            $$$HANDLER
+    - pattern: |
+        try:
+            $$$BODY
+        except $EXC:
+            pass
+    - pattern: |
+        try:
+            $$$BODY
+        except $EXC as $VAR:
+            pass
+
+---
+# ==============================================================================
+# [规则组 3] 禁止硬编码密钥、API Token 或生产端点
+# ==============================================================================
+id: fde-ts-no-hardcoded-secrets-or-prod-endpoints
+language: TypeScript
+severity: error
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+  - "**/fixtures/**"
+message: >-
+  [安全红线] 检测到疑似硬编码 API Key/Token 或生产环境写死 URL。
+  正确替代写法：所有凭据与环境端点必须通过配置模块（经 Zod 校验的环境变量，如 `config.CLIENT_API_BASE_URL` / `config.LLM_API_KEY`）注入，禁止明文写入源码。
+rule:
+  kind: string_fragment
+  regex: "(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|Bearer [A-Za-z0-9._-]{24,}|https?://[a-z0-9.-]*(prod|production|erp-live)[a-z0-9.-]*)"
+
+---
+id: fde-py-no-hardcoded-secrets-or-prod-endpoints
+language: Python
+severity: error
+ignores:
+  - "tests/**"
+  - "backend/tests/**"
+  - "**/fixtures/**"
+message: >-
+  [安全红线] 检测到疑似硬编码密钥或生产环境 URL。
+  正确替代写法：请通过 `pydantic-settings` 定义的 `Settings` 类从环境变量或客户密钥管家注入，严禁硬编码进源码。
+rule:
+  kind: string_content
+  regex: "(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|Bearer [A-Za-z0-9._-]{24,}|https?://[a-z0-9.-]*(prod|production|erp-live)[a-z0-9.-]*)"
+
+---
+# ==============================================================================
+# [规则组 4] 禁止无超时网络调用（防止客户老系统挂起拖死整个 Agent 流水线）
+# ==============================================================================
+id: fde-ts-fetch-requires-timeout-signal
+language: TypeScript
+severity: error
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: >-
+  [可靠性红线] 禁止调用不带超时控制的 `fetch()`（客户老系统无响应时会永久卡死 Worker）。
+  正确替代写法：使用黄色 ACL 统一封装的 `aclFetch(url, opts)`，或显式传入 `signal: AbortSignal.timeout(10_000)`。
+rule:
+  any:
+    - pattern: "fetch($URL)"
+    - all:
+        - pattern: "fetch($URL, $OPTS)"
+        - not:
+            has:
+              pattern:
+                context: "({ signal: $SIG })"
+                selector: pair
+              stopBy: end
+
+---
+id: fde-py-requests-requires-timeout
+language: Python
+severity: error
+ignores:
+  - "tests/**"
+  - "backend/tests/**"
+message: >-
+  [可靠性红线] 禁止调用不带 `timeout=` 参数的 `requests` / `httpx` 网络请求（上游挂起会导致连接池耗尽）。
+  正确替代写法：显式传入 `timeout=(3.0, 15.0)` 或使用黄色 ACL 封装的 `acl_http_client`（内置超时与指数退避重试）。
+rule:
+  any:
+    - all:
+        - pattern: "requests.$METHOD($$$ARGS)"
+        - not:
+            has:
+              pattern:
+                context: "f(timeout=$VAL)"
+                selector: keyword_argument
+              stopBy: end
+    - all:
+        - pattern: "httpx.$METHOD($$$ARGS)"
+        - not:
+            has:
+              pattern:
+                context: "f(timeout=$VAL)"
+                selector: keyword_argument
+              stopBy: end

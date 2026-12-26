@@ -1,0 +1,55 @@
+# DESIGN.md — [PROJECT_NAME]
+
+> **极薄原则（≤95 行）**：放在项目或前端根部，供 AI Agent 在写任意页面/组件前先读。**跨行业、全产品形态通用**——支持从 1–3 张参考 UI 截图拆解填入，锁死「视觉基因、项目级 Token、可复用组件账本、显式禁令与验收门禁」。
+
+## 1. 产品形态、技术底座与参考图拆解
+
+- **产品形态与目标视口**：[如：Web 工作台 1440/768/390｜数据大屏 1920×1080｜移动端 390｜桌面客户端]
+- **项目真实技术栈与组件底盘**：[如：Vue 3 + Tailwind + Element Plus｜React + shadcn/ui｜纯 CSS Variables]
+- **主设计规范（唯一主尺，不混用）**：[选一：参考图自成体系 / Apple HIG / Ant Design / Material 3 / Fluent 2]
+- **参考 UI 截图视觉基因拆解**（贴 1–3 张目标参考图后填入；只抽规律，不抄无关行业文案）：
+  1. `[参考图 1 来源/位置]`：空间密度=[…]｜色阶对比=[…]｜表面材质=[…]｜排版特征=[…]｜核心组件亮点=[…]
+  2. `[参考图 2 来源/位置]`：空间密度=[…]｜色阶对比=[…]｜表面材质=[…]｜排版特征=[…]｜核心组件亮点=[…]
+
+## 2. 项目级 Design Tokens（落盘路径：`[如 src/styles/tokens.css]`）
+
+> 所有页面与组件只引用语义变量，**严禁在业务组件中写散落的硬编码色值或随意间距**。
+
+```css
+:root {
+  /* 色彩（默认收敛为 5 个核心语义层 + 按需功能状态色） */
+  --color-bg-canvas: [画布底色，如浅色微暖灰 / 深色近黑，依参考图定];
+  --color-bg-surface: [卡片/面板/浮层表面色];
+  --color-border-subtle: [分隔线 / 1px Hairline 边框];
+  --color-text-primary: [主文字，对比度 ≥ 4.5:1];
+  --color-text-secondary: [次级文字 / 辅助信息];
+  --color-accent: [唯一主行动强调色，严格遵循 60-30-10];
+  /* 间距基准（唯一基准：4px 或 8px 倍数）、圆角与海拔层 */
+  --space-unit: [4px 或 8px];
+  --radius-outer: [外容器圆角，如 12px];
+  --radius-inner: [内容器同心圆角 = outer - padding];
+  --shadow-surface: [分层软阴影或 none（依参考图定）];
+}
+```
+- **排版与数据规则**：标题字体 `[…]`｜正文字体 `[…]`｜等宽/数字字体 `[…]`；数值/时间/金额列强制 `tabular-nums`，大标题 `text-wrap: balance`。
+
+## 3. 从参考图拆出的可复用 UI 组件账本（先组件、后页面）
+
+| 组件名 | 实现策略 | 核心 Variants / States | 项目落盘路径 |
+| :--- | :--- | :--- | :--- |
+| `[如 AppShell / Nav]` | `[复用组件库换皮 / 新建基础组件]` | `[折叠/展开/激活态]` | `[src/components/ui/...]` |
+| `[如 ActionButton]` | `[换皮 / 新建]` | `[primary/ghost/danger · hover/focus/loading/disabled]` | `[src/components/ui/...]` |
+| `[如 DataPanel / Card]` | `[换皮 / 新建]` | `[default/interactive/empty/skeleton/error]` | `[src/components/ui/...]` |
+| `[按参考图继续追加]` | `[换皮 / 新建]` | `[保持无业务耦合，Props 驱动]` | `[src/components/ui/...]` |
+
+## 4. 显式禁令清单（Anti-Slop & 项目红线）
+
+- 除非参考图明确要求，禁止默认紫蓝渐变堆砌、Emoji 替矢量图标、无脑“居中 Hero + 三卡片”、无意义角标/呼吸灯、容器嵌套 >2 层；
+- 禁止 `Lorem Ipsum` 或编造假业务指标；中文界面文案使用简洁用户动作句式，**不露内部字段名、接口状态码与冗余副标题**；
+- 翻新或精修存量页时，**严禁改动接口契约、数据提交结构与核心业务状态机**。
+
+## 5. 交互状态、适配与交付门禁
+
+- **状态完备性**：核心交互载体须覆盖 `default / hover / focus / disabled / loading / empty / error`；输入型交互失焦校验且报错给修正指引。
+- **终端与无障碍**：覆盖本文档第 1 节目标视口且零非预期横向滚动（`scrollWidth <= clientWidth`）；触控热区 `≥44px`；WCAG 2.2 AA 对比度 `≥4.5:1`、可见 Focus Ring、键盘可走通、图标补 `aria-label`、尊重 `prefers-reduced-motion`。
+- **交付自检**：① 有参考图时逐项对照原图列出前 5 处偏差并修零（无图时清零 5 处默认模板味）；② 眯眼测试主焦点唯一；③ 关键尺寸/对比度/溢出以 DOM 计算值复核。

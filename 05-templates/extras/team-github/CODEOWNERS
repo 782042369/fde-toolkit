@@ -1,0 +1,60 @@
+# ==============================================================================
+# FDE 红 / 黄 / 绿三区 + 迁移/依赖/治理分级审批清单（CODEOWNERS — v2.7）
+# ------------------------------------------------------------------------------
+# 使用前请将 `@your-org/...` 替换为团队真实的 GitHub Team 或成员用户名。
+# 同时兼容单根目录仓（src/*）与前后端分离仓（backend/src/* + frontend/*）。
+# 审批哲学（Tier 0 / Tier 1 / Tier 2 分级自动推进）：
+#   - Tier 2（红区/迁移/依赖/黄区/治理区）：强制 CODEOWNERS 人工审批，严禁自动合入；
+#   - Tier 0/1（纯文档/纯测试/纯绿区）：配合 GitHub Rulesets，CI + 冒烟全绿即可自动合入。
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 🔴 Tier 2：红色核心区、数据库迁移与核心依赖（最高危，严禁自动合入）
+# ------------------------------------------------------------------------------
+/src/core/                               @your-org/fde-architects
+/backend/src/core/                       @your-org/fde-architects
+/migrations/                             @your-org/fde-architects
+/backend/migrations/                     @your-org/fde-architects
+**/alembic/versions/                     @your-org/fde-architects
+**/auth/                                 @your-org/fde-architects
+**/rbac/                                 @your-org/fde-architects
+**/billing/                              @your-org/fde-architects
+/package.json                            @your-org/fde-architects
+/pnpm-lock.yaml                          @your-org/fde-architects
+/frontend/package.json                   @your-org/fde-architects
+/frontend/pnpm-lock.yaml                 @your-org/fde-architects
+/pyproject.toml                          @your-org/fde-architects
+/backend/pyproject.toml                  @your-org/fde-architects
+/Dockerfile*                             @your-org/fde-architects
+/docker-compose*.yml                     @your-org/fde-architects
+
+# ------------------------------------------------------------------------------
+# 🟡 Tier 2：黄色防腐层（ACL / 外部老系统适配 / 边界 Schema）
+# ------------------------------------------------------------------------------
+/src/acl/                                @your-org/fde-domain-owners
+/backend/src/acl/                        @your-org/fde-domain-owners
+/schemas/                                @your-org/fde-domain-owners
+/backend/src/schemas/                    @your-org/fde-domain-owners
+**/adapters/                             @your-org/fde-domain-owners
+
+# ------------------------------------------------------------------------------
+# 🛡️ Tier 2：治理与护栏区（AGENTS.md / REVIEW.md / 护栏 / CI / 核心引擎脚本）
+# ------------------------------------------------------------------------------
+/AGENTS.md                               @your-org/fde-platform-maintainers
+/REVIEW.md                               @your-org/fde-platform-maintainers
+/.fde/                                   @your-org/fde-platform-maintainers
+/guardrails/                             @your-org/fde-platform-maintainers
+/.github/                                @your-org/fde-platform-maintainers
+/.githooks/                              @your-org/fde-platform-maintainers
+/scripts/check.sh                         @your-org/fde-platform-maintainers
+/scripts/smoke-runtime.sh                @your-org/fde-platform-maintainers
+/scripts/check-commit-msg.sh             @your-org/fde-platform-maintainers
+/scripts/setup-branch-protection.sh      @your-org/fde-platform-maintainers
+
+# ------------------------------------------------------------------------------
+# 🟢 Tier 1：绿色探索区（说明：若启用“纯绿区 CI 绿灯自动合入”，请勿将绿区设为强制审批，
+#           或改用 GitHub Rulesets 按路径分级控制审批！）
+# ------------------------------------------------------------------------------
+# /src/features/                         @your-org/fde-engineers
+# /backend/src/features/                 @your-org/fde-engineers
+# /frontend/src/                         @your-org/fde-engineers

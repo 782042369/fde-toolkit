@@ -1,0 +1,98 @@
+name: PR Check
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        if: hashFiles('pyproject.toml', 'backend/pyproject.toml', 'requirements.txt', 'backend/requirements.txt') != ''
+        with:
+          python-version: "3.12"
+
+      - uses: pnpm/action-setup@v4
+        if: hashFiles('pnpm-lock.yaml', 'frontend/pnpm-lock.yaml') != ''
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        if: hashFiles('package.json', 'frontend/package.json') != ''
+        with:
+          node-version: "22"
+
+      - name: Check DB Migration Collision (duplicate version / multiple Alembic heads)
+        run: |
+          python3 - <<'PY'
+          import collections, pathlib, re, sys
+          errors = []
+          mig_dirs = [
+              pathlib.Path(p) for p in (
+                  "migrations", "backend/migrations",
+                  "migrations/versions", "backend/migrations/versions",
+                  "alembic/versions", "backend/alembic/versions",
+              )
+          ]
+          seen = set()
+          for d in mig_dirs:
+              if not d.is_dir() or d.resolve() in seen:
+                  continue
+              seen.add(d.resolve())
+              num_map = collections.defaultdict(list)
+              revs, downs = {}, set()
+              for f in sorted(d.iterdir()):
+                  if not f.is_file() or f.name.startswith("__"):
+                      continue
+                  m_num = re.match(r"^(\d{3,})[_\-]", f.name)
+                  if m_num:
+                      num_map[m_num.group(1)].append(str(f))
+                  if f.suffix == ".py":
+                      txt = f.read_text(encoding="utf-8", errors="replace")
+                      m_rev = re.search(r"""(?m)^revision(?:\s*:\s*[^=]+)?\s*=\s*['"]([^'"]+)['"]""", txt)
+                      m_down = re.search(r"""(?m)^down_revision(?:\s*:\s*[^=]+)?\s*=\s*(.+)$""", txt)
+                      if m_rev:
+                          rev = m_rev.group(1).strip()
+                          if rev in revs:
+                              errors.append(f"Alembic 重复 revision `{rev}`: {revs[rev]} 与 {f}")
+                          revs[rev] = str(f)
+                          if m_down:
+                              downs.update(re.findall(r"""['"]([^'"]+)['"]""", m_down.group(1)))
+              for ver, files in sorted(num_map.items()):
+                  if len(files) > 1:
+                      errors.append(f"重复迁移编号 `{ver}`: {', '.join(files)}")
+              if len(revs) > 1:
+                  heads = [r for r in revs if r not in downs]
+                  if len(heads) > 1:
+                      errors.append(f"Alembic 多头分叉 (heads={heads})")
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print("[PASS] migration-collision-check")
+          PY
+
+      - name: Check Chinese PR Title
+        if: github.event_name == 'pull_request' && hashFiles('scripts/check-commit-msg.sh') != ''
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: bash scripts/check-commit-msg.sh --label "PR 标题" --msg "${PR_TITLE}"
+
+      - name: Run Project Check Script
+        if: hashFiles('scripts/check.sh') != ''
+        run: bash scripts/check.sh

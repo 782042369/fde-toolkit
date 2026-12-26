@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Git pre-commit Hook — 禁止在 main / master 主干直接提交代码
+# 激活方式：git config core.hooksPath .githooks
+# 合法豁免：
+#   1. 仓库尚无任何提交（空仓初始化首提交放行）
+#   2. 显式设置 ALLOW_MAIN_COMMIT=1 或 GITHUB_ACTIONS=true（不阻塞主干 CI 同步）
+# 兼容 macOS Bash 3.2+ 与 Linux。
+# ==============================================================================
+
+set -u
+set -o pipefail
+
+# 豁免 1：显式应急覆盖或 GitHub Actions 主干同步
+if [ "${ALLOW_MAIN_COMMIT:-0}" = "1" ] || [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
+  exit 0
+fi
+
+# 豁免 2：空仓初始化首提交（尚无 HEAD）
+if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
+  exit 0
+fi
+
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+
+case "$CURRENT_BRANCH" in
+  main|master)
+    cat >&2 <<EOF
+[BLOCKED:no-direct-main-commit] 禁止在主干分支 \`${CURRENT_BRANCH}\` 上直接提交代码！
+
+请先将当前改动无损切到新分支后再提交（你的工作区与暂存区改动会被完整保留）：
+  - 新功能：git checkout -b feat/<短英文名>
+  - 修 Bug：git checkout -b fix/<短英文名>
+  - 工程治理：git checkout -b chore/<短英文名>
+
+若确属极少数紧急主干维护操作，请显式授权后提交：
+  ALLOW_MAIN_COMMIT=1 git commit -m "chore(fde): <中文简述>"
+EOF
+    exit 1
+    ;;
+esac
+
+exit 0

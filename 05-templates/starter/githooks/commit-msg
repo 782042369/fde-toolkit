@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Git commit-msg Hook — 强制中文 Conventional Commits 规范
+# 激活方式：git config core.hooksPath .githooks
+# ==============================================================================
+
+set -u
+set -o pipefail
+
+COMMIT_MSG_FILE="${1:-}"
+if [ -z "$COMMIT_MSG_FILE" ]; then
+  echo "[ERROR] commit-msg hook 未收到提交信息文件路径" >&2
+  exit 2
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+CHECKER="${REPO_ROOT}/scripts/check-commit-msg.sh"
+
+if [ ! -f "$CHECKER" ]; then
+  echo "[ERROR] 缺少提交规范校验脚本: ${CHECKER}" >&2
+  exit 1
+fi
+
+exec bash "$CHECKER" --file "$COMMIT_MSG_FILE"
