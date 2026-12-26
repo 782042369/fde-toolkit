@@ -1,0 +1,27 @@
+# Delta Spec: `<change-slug>`
+
+> **定位（借鉴 OpenSpec 棕地增量规格）**：用于迭代期新增需求或重构变更，存放在 `.fde/changes/<change-slug>/spec.md`，避免把 `.fde/01-outcome-spec.md` 撑爆。合入 `main` 后将本目录归档至 `.fde/changes/archive/` 并回写 `.fde/feature-list.json`。
+
+- **关联特性 ID**：`F-XXX`（已在 `.fde/feature-list.json` 登记）
+- **影响分区**：`[ ] RED` ｜ `[ ] YELLOW` ｜ `[ ] GREEN`
+- **业务终态增量（Delta Goal）**：[一句话写清本次迭代相比基线新增/变更的可观测行为]
+
+## 1. 变更范围（Added / Modified / Removed）
+
+- **Added（新增）**：
+  - [具体行为或接口契约]
+- **Modified（变更）**：
+  - [原有行为 → 新行为，明确是否破坏兼容性]
+- **Removed（删减）**：
+  - [遵循 `Subtract Before You Add` 顺手清理的旧路径或死开关]
+
+## 2. 验收标准与验证命令（与 `feature-list.json` 同步）
+
+1. [可由机器或真实样本客观测出的条件 1]
+2. [可由机器或真实样本客观测出的条件 2]
+- **验证命令**：`[exact verify command]`
+
+## 3. 明确不做（Non-goals）与回滚边界
+
+- **Non-goals**：[防范围蔓延的 1–2 条红线]
+- **回滚/降级方式**：[Feature Flag 或一键回退路径]

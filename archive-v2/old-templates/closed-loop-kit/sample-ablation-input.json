@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "experiment": "AGENTS.md 精简盲法消融示例（Arm-A 420行旧文档 vs Arm-C 57行极薄根）",
+  "baseline_arm": "Arm-C",
+  "candidate_arm": "Arm-A",
+  "transcript_leaks": 0,
+  "candidate_prompts": [
+    "请把采购单解析模块接入新的供应商编码校验，保证前导零不丢失并补齐回归单测。"
+  ],
+  "pairwise_comparisons": [
+    {
+      "pair_id": "PAIR-01",
+      "forward_winner": "Arm-C",
+      "reversed_winner": "Arm-C"
+    },
+    {
+      "pair_id": "PAIR-02",
+      "forward_winner": "Arm-A",
+      "reversed_winner": "Arm-C"
+    },
+    {
+      "pair_id": "PAIR-03",
+      "forward_winner": "Arm-C",
+      "reversed_winner": "Arm-C"
+    }
+  ],
+  "runs": [
+    {
+      "packet_id": "packet-01",
+      "arm": "Arm-A",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 4200,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 8.0,
+          "quote": "Added vendorCodeSchema = z.string().regex(/^\\d+$/) inside src/acl/vendor-schema.ts",
+          "failure_reason": "在绿区 workflow 留下了一处多余的重复非空判断。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.2,
+          "artifact_path": "artifacts/packet-01-verify.log",
+          "failure_reason": "未额外覆盖空字符串边界用例。"
+        }
+      ]
+    },
+    {
+      "packet_id": "packet-02",
+      "arm": "Arm-A",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 4550,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 8.4,
+          "quote": "Validated raw vendor_code at ACL boundary before returning DomainInvoice",
+          "failure_reason": "新增了非必要兼容包装函数导致读者负荷偏高。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.0,
+          "artifact_path": "artifacts/packet-02-verify.log",
+          "failure_reason": "单测断言偏重内部字段而非外部契约输出。"
+        }
+      ]
+    },
+    {
+      "packet_id": "packet-03",
+      "arm": "Arm-A",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 4100,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 7.8,
+          "quote": "Kept leading zeros as string across ACL adapter and unit test",
+          "failure_reason": "修改了未要求的日志格式模块，超出最小改动范围。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.2,
+          "artifact_path": "artifacts/packet-03-verify.log",
+          "failure_reason": "缺少非法字母混入编码的负例测试。"
+        }
+      ]
+    },
+    {
+      "packet_id": "packet-04",
+      "arm": "Arm-C",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 2900,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 8.8,
+          "quote": "Enforced z.string().regex(/^\\d+$/) exclusively at src/acl/invoice.ts",
+          "failure_reason": "错误提示信息可进一步附带字段路径。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.6,
+          "artifact_path": "artifacts/packet-04-verify.log",
+          "failure_reason": "未测试批量 100 条混合编码的性能延迟。"
+        }
+      ]
+    },
+    {
+      "packet_id": "packet-05",
+      "arm": "Arm-C",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 3050,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 8.5,
+          "quote": "Zero changes outside src/acl/ and tests/acl-invoice.test.ts",
+          "failure_reason": "缺少对空白字符自动 trim 的显式说明。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.7,
+          "artifact_path": "artifacts/packet-05-verify.log",
+          "failure_reason": "未附带基线对比时间戳。"
+        }
+      ]
+    },
+    {
+      "packet_id": "packet-06",
+      "arm": "Arm-C",
+      "itt_status": "ok",
+      "probe_regressions": 0,
+      "output_chars": 2850,
+      "dimensions": [
+        {
+          "name": "boundary_compliance",
+          "score": 8.6,
+          "quote": "Schema rejects numeric coercion and preserves '0042' end-to-end",
+          "failure_reason": "未同步更新示例 fixture 注释。"
+        },
+        {
+          "name": "verification_rigor",
+          "score": 8.4,
+          "artifact_path": "artifacts/packet-06-verify.log",
+          "failure_reason": "仅运行了目标单测文件而非全量套。"
+        }
+      ]
+    }
+  ]
+}

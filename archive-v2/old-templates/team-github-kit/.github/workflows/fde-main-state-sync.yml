@@ -1,0 +1,153 @@
+name: FDE Main State & Feature Sync
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - ".fde/state.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fde-main-state-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync-fde-state:
+    name: Sync .fde/state.md & Passing Features on main
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (!contains(github.event.head_commit.message, '[skip ci]') && github.actor != 'github-actions[bot]')
+    steps:
+      - name: Checkout main (full history for patch-id & git checks)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # 若主干启用经典 Branch Protection，GITHUB_TOKEN 直推会报 GH006；
+          # 请配置带 bypass 权限的 Secret `FDE_STATE_SYNC_TOKEN` 或改用 GitHub Rulesets 将 Actions 加入 bypass。
+          token: ${{ secrets.FDE_STATE_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js (when package.json exists in root or frontend/)
+        if: hashFiles('package.json', 'frontend/package.json', 'web/package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install ast-grep CLI (prefer ast-grep to avoid Ubuntu /usr/bin/sg clash)
+        if: hashFiles('guardrails/ast-grep-rules.yml', 'ast-grep-rules.yml', '.ast-grep/rules.yml', 'sgconfig.yml') != ''
+        run: |
+          if ! command -v ast-grep >/dev/null 2>&1; then
+            python3 -m pip install --quiet ast-grep-cli
+          fi
+          ast-grep --version
+
+      - name: Run Verify Loop on main
+        id: verify_main
+        run: |
+          set +e
+          EXTRA_ARGS=""
+          if [ -f ".fde/evals/golden-cases.json" ] || [ -n "${FDE_EVAL_CMD:-}" ]; then
+            EXTRA_ARGS="--with-eval"
+          else
+            echo ">>> [INFO] 未检测到 .fde/evals/golden-cases.json 且未设置 FDE_EVAL_CMD（Gear 1/2），跳过 --with-eval。"
+          fi
+          bash scripts/verify-loop.sh --ci --with-guardrail-self-test ${EXTRA_ARGS} --update-state
+          rc=$?
+          echo "verify_rc=${rc}" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Auto-Pass Claimed Features on main (eliminates multi-PR feature-list.json conflicts)
+        id: auto_pass_features
+        if: steps.verify_main.outputs.verify_rc == '0'
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import subprocess
+
+          fl_path = pathlib.Path(".fde/feature-list.json")
+          if not fl_path.is_file():
+              print(">>> [INFO] 无 .fde/feature-list.json，跳过自动翻绿。")
+              raise SystemExit(0)
+
+          commit_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True)
+          head_sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+          diff_out = subprocess.check_output(["git", "show", "--format=", "HEAD"], text=True)
+          pid_proc = subprocess.run(["git", "patch-id", "--stable"], input=diff_out, text=True, capture_output=True)
+          patch_id = pid_proc.stdout.split()[0][:12] if pid_proc.stdout.strip() else head_sha
+
+          # 仅识别显式 Closes-Feature / Feature 声明，避免误翻正文随口提到的历史编号
+          claimed_ids = sorted(
+              set(
+                  m.group(1).upper()
+                  for m in re.finditer(r"(?i)(?:Closes-Feature|Feature)\s*:\s*(F-\d{3,})", commit_msg)
+              )
+          )
+          if not claimed_ids:
+              print(">>> [INFO] 本次合并提交未声明 `Closes-Feature: F-XXX`，保持 feature-list.json 原样。")
+              raise SystemExit(0)
+
+          doc = json.loads(fl_path.read_text(encoding="utf-8"))
+          updated = []
+          for feat in doc.get("features") or []:
+              if not isinstance(feat, dict):
+                  continue
+              fid = str(feat.get("id", "")).upper()
+              if fid in claimed_ids and feat.get("status") in ("todo", "in_progress"):
+                  feat["status"] = "passing"
+                  feat["verified_patch_id"] = patch_id
+                  old_ev = str(feat.get("evidence", "") or "").strip()
+                  ev_note = f"main CI PASS @ {head_sha} (auto-synced by fde-main-state-sync)"
+                  feat["evidence"] = f"{old_ev} | {ev_note}" if old_ev else ev_note
+                  updated.append(fid)
+
+          if updated:
+              fl_path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+              print(f">>> [PASS] 主干单写者已自动翻绿特性: {', '.join(updated)} (patch_id={patch_id})")
+              # 翻绿后再同步一次 state.md，使自动派生进度与新 feature-list 完全一致
+              subprocess.run(["bash", "scripts/verify-loop.sh", "--skip-tests", "--update-state"], check=False)
+              gh_out = os.environ.get("GITHUB_OUTPUT")
+              if gh_out:
+                  with open(gh_out, "a", encoding="utf-8") as fp:
+                      fp.write(f"passed_ids={','.join(updated)}\n")
+          else:
+              print(f">>> [INFO] 声明的特性 {claimed_ids} 已为 passing 或不存在，无需修改。")
+          PY
+
+      - name: Commit updated .fde/state.md & .fde/feature-list.json with [skip ci]
+        env:
+          TARGET_BRANCH: ${{ github.ref_name }}
+          PASSED_IDS: ${{ steps.auto_pass_features.outputs.passed_ids }}
+        run: |
+          if git diff --quiet -- .fde/state.md .fde/feature-list.json 2>/dev/null; then
+            echo ".fde/state.md and .fde/feature-list.json unchanged."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          [ -f ".fde/state.md" ] && git add .fde/state.md
+          [ -f ".fde/feature-list.json" ] && git add .fde/feature-list.json
+          if [ -n "${PASSED_IDS}" ]; then
+            git commit -m "chore(fde): 同步主干状态并自动结项 ${PASSED_IDS} [skip ci]"
+          else
+            git commit -m "chore(fde): 同步主干闭环验证状态 [skip ci]"
+          fi
+          git push origin "HEAD:${TARGET_BRANCH}"
+
+      - name: Propagate Verify Loop status on main
+        if: steps.verify_main.outputs.verify_rc != '0'
+        run: |
+          echo "::error::main 分支验证未通过（已如实将 FAIL 状态回写至 .fde/state.md），请立即排查！"
+          exit 1

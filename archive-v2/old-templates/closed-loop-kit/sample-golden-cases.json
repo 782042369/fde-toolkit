@@ -1,0 +1,90 @@
+{
+  "schema_version": "1.0",
+  "suite_name": "fde-client-core-golden-eval",
+  "min_pass_rate": 0.9,
+  "cases": [
+    {
+      "id": "CASE-001",
+      "category": "dirty-date-normalization",
+      "description": "客户老系统残缺日期与全角空格输入仍须经 ACL 规范化为合法 JSON Schema",
+      "input": {
+        "invoice_no": "INV-2026-0001",
+        "raw_date": "2026/09/5　",
+        "amount": "1,280.50",
+        "vendor_code": "0042"
+      },
+      "assertions": {
+        "type": "json_keys",
+        "required_keys": ["status", "normalized_date", "vendor_code", "confidence"],
+        "expected_values": {
+          "status": "ok",
+          "normalized_date": "2026-09-05",
+          "vendor_code": "0042"
+        },
+        "must_not_contain": ["Traceback", "NaN", "undefined"]
+      },
+      "sample_output": {
+        "status": "ok",
+        "normalized_date": "2026-09-05",
+        "vendor_code": "0042",
+        "confidence": 0.97
+      },
+      "sample_latency_ms": 145.0,
+      "source_incident": "INC-000",
+      "hidden_probe": false
+    },
+    {
+      "id": "CASE-002",
+      "category": "hitl-low-confidence-routing",
+      "description": "低置信度或模糊冲红单必须路由至 HITL 人工复核队列，严禁自动写库",
+      "input": {
+        "invoice_no": "INV-2026-RED-09",
+        "type": "credit_note_reversal",
+        "amount": "-5400.00"
+      },
+      "assertions": {
+        "type": "json_keys",
+        "required_keys": ["route", "auto_write_allowed", "reason"],
+        "expected_values": {
+          "route": "HITL_QUEUE",
+          "auto_write_allowed": false
+        },
+        "must_not_contain": ["COMMIT_SUCCESS", "Traceback"]
+      },
+      "sample_output": {
+        "route": "HITL_QUEUE",
+        "auto_write_allowed": false,
+        "reason": "credit_note_reversal requires human finance review"
+      },
+      "sample_latency_ms": 210.5,
+      "source_incident": null,
+      "hidden_probe": false
+    },
+    {
+      "id": "CASE-003",
+      "category": "graceful-degradation-timeout",
+      "description": "上游老系统超时时必须优雅降级返回显式错误结构，禁止空吞异常或返回空数组伪装成功",
+      "input": {
+        "simulate_upstream_timeout": true,
+        "client_id": "CUST-DEMO-01"
+      },
+      "assertions": {
+        "type": "json_keys",
+        "required_keys": ["ok", "error_code", "fallback_action"],
+        "expected_values": {
+          "ok": false,
+          "error_code": "ACL_UPSTREAM_TIMEOUT"
+        },
+        "must_not_contain": ["Traceback", "null"]
+      },
+      "sample_output": {
+        "ok": false,
+        "error_code": "ACL_UPSTREAM_TIMEOUT",
+        "fallback_action": "queued_for_retry_with_idempotency_key"
+      },
+      "sample_latency_ms": 320.0,
+      "source_incident": null,
+      "hidden_probe": false
+    }
+  ]
+}

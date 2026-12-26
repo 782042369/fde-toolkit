@@ -1,0 +1,355 @@
+name: FDE Weekly Hygiene & Error Mining
+
+on:
+  schedule:
+    # 每周五 UTC 09:00（北京时间 17:00）自动触发团队上下文清淤与错题巡检
+    - cron: "0 9 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: fde-weekly-hygiene
+  cancel-in-progress: false
+
+jobs:
+  weekly-hygiene:
+    name: Weekly Context Hygiene & Git Error Mining
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full git history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ast-grep CLI (prefer ast-grep to avoid Ubuntu /usr/bin/sg clash)
+        if: hashFiles('guardrails/ast-grep-rules.yml', 'ast-grep-rules.yml', '.ast-grep/rules.yml', 'sgconfig.yml') != ''
+        run: |
+          if ! command -v ast-grep >/dev/null 2>&1; then
+            python3 -m pip install --quiet ast-grep-cli
+          fi
+          ast-grep --version
+
+      - name: Run weekly hygiene audit, guardrail inject-bug selftest & 7-day git hotspot mining
+        id: audit
+        run: |
+          set +e
+          AGENTS_LINES=0
+          AGENTS_STATUS="MISSING"
+          if [ -f "AGENTS.md" ]; then
+            AGENTS_LINES="$(wc -l < AGENTS.md | tr -d ' ')"
+            if [ "$AGENTS_LINES" -le 120 ]; then
+              AGENTS_STATUS="PASS (${AGENTS_LINES}/120)"
+            else
+              AGENTS_STATUS="FAIL (${AGENTS_LINES} > 120，请运行 fde-context-hygiene)"
+            fi
+          fi
+
+          GUARDRAIL_STATUS="SKIPPED"
+          GUARDRAIL_LOG="/tmp/guardrail-selftest.log"
+          TESTER=""
+          for cand in "scripts/test-guardrails.sh" ".fde/guardrail-fixtures/test-guardrails.sh"; do
+            if [ -f "$cand" ]; then
+              TESTER="$cand"
+              break
+            fi
+          done
+          if [ -n "$TESTER" ]; then
+            bash "$TESTER" --root "$PWD" --inject-bug > "$GUARDRAIL_LOG" 2>&1
+            if [ $? -eq 0 ]; then
+              GUARDRAIL_STATUS="PASS（坏必红 + 好必绿 + --inject-bug 反空转通过）"
+            else
+              GUARDRAIL_STATUS="FAIL（门禁自证异常，请立即排查）"
+            fi
+          fi
+
+          DEAD_CODE_STATUS="SKIPPED（未检测到 knip / vulture）"
+          DEAD_CODE_LOG="/tmp/fde-dead-code.log"
+          : > "$DEAD_CODE_LOG"
+          NODE_DIR=""
+          [ -f "package.json" ] && NODE_DIR="."
+          [ -z "$NODE_DIR" ] && [ -f "frontend/package.json" ] && NODE_DIR="frontend"
+          PY_DIR=""
+          ( [ -f "pyproject.toml" ] || [ -f "requirements.txt" ] ) && PY_DIR="."
+          [ -z "$PY_DIR" ] && ( [ -f "backend/pyproject.toml" ] || [ -f "backend/requirements.txt" ] ) && PY_DIR="backend"
+          if [ -n "$NODE_DIR" ] && ( [ -x "${NODE_DIR}/node_modules/.bin/knip" ] || command -v knip >/dev/null 2>&1 ); then
+            KNIP_BIN="$( [ -x "${NODE_DIR}/node_modules/.bin/knip" ] && echo "./node_modules/.bin/knip" || echo "knip" )"
+            ( cd "$NODE_DIR" && "$KNIP_BIN" ) > "$DEAD_CODE_LOG" 2>&1
+            if [ $? -eq 0 ]; then
+              DEAD_CODE_STATUS="PASS（knip 零死代码）"
+            else
+              DEAD_CODE_STATUS="WARN（knip 检出未引用文件/导出，请清理）"
+            fi
+          elif [ -n "$PY_DIR" ] && command -v vulture >/dev/null 2>&1; then
+            V_TARGET="$( [ -d "${PY_DIR}/src" ] && echo "src" || echo "." )"
+            ( cd "$PY_DIR" && vulture "$V_TARGET" --min-confidence 80 ) > "$DEAD_CODE_LOG" 2>&1
+            if [ $? -eq 0 ]; then
+              DEAD_CODE_STATUS="PASS（vulture 零高置信死代码）"
+            else
+              DEAD_CODE_STATUS="WARN（vulture 检出疑似死代码，请复核）"
+            fi
+          fi
+
+          python3 - "$AGENTS_STATUS" "$GUARDRAIL_STATUS" "$DEAD_CODE_STATUS" "$DEAD_CODE_LOG" <<'PY'
+          import collections
+          import datetime
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          agents_status, guardrail_status, dead_code_status, dead_code_log = sys.argv[1:5]
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          # 挖掘过去 7 天 fix|bug|revert|hotfix|regress 提交与热点文件（make-it-impossible 模式）
+          log_out = subprocess.check_output(
+              [
+                  "git", "log", "--since=7 days ago", "--no-merges",
+                  "-i", "-E", "--grep=fix|bug|revert|hotfix|regress",
+                  "--pretty=format:===COMMIT===%h %s", "--name-only",
+              ],
+              text=True,
+          )
+          commits = []
+          file_counter = collections.Counter()
+          for line in log_out.splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              if line.startswith("===COMMIT==="):
+                  commits.append(line.replace("===COMMIT===", "", 1))
+              else:
+                  file_counter[line] += 1
+
+          hotspots = file_counter.most_common(10)
+
+          # 统计 .fde/05-incidents-and-lessons.md 中未免疫错题
+          open_incidents = []
+          inc_path = pathlib.Path(".fde/05-incidents-and-lessons.md")
+          if inc_path.is_file():
+              for line in inc_path.read_text(encoding="utf-8").splitlines():
+                  if line.startswith("| INC-") and ("| open " in line or "| `open` " in line or "| fixture_ready " in line):
+                      open_incidents.append(line)
+
+          # .fde/ 防膨胀巡检：活跃 passing (>10) / feature-list (>15KB) / .fde/changes/ (>3)
+          active_passing_count = 0
+          fl_size_kb = 0.0
+          fl_path = pathlib.Path(".fde/feature-list.json")
+          if fl_path.is_file():
+              fl_size_kb = round(fl_path.stat().st_size / 1024.0, 1)
+              try:
+                  import json as _json
+                  fl_doc = _json.loads(fl_path.read_text(encoding="utf-8"))
+                  active_passing_count = sum(
+                      1 for f in (fl_doc.get("features") or [])
+                      if isinstance(f, dict) and f.get("status") == "passing"
+                  )
+              except Exception:
+                  active_passing_count = -1
+
+          active_change_dirs = []
+          changes_root = pathlib.Path(".fde/changes")
+          if changes_root.is_dir():
+              active_change_dirs = sorted(
+                  d.name for d in changes_root.iterdir()
+                  if d.is_dir() and not d.name.startswith(".") and d.name != "archive"
+              )
+
+          bloat_alerts = []
+          if active_passing_count > 10 or fl_size_kb > 15.0:
+              bloat_alerts.append(
+                  f"活跃 `.fde/feature-list.json` 已累计 **{active_passing_count}** 条 `passing`（{fl_size_kb} KB，红线 >10 条或 >15KB），"
+                  "建议执行冷归档：`python3 scripts/check-feature-list.py --file .fde/feature-list.json --archive --dry-run` 确认后加 `--archive`。"
+              )
+          if len(active_change_dirs) > 3:
+              bloat_alerts.append(
+                  f"`.fde/changes/` 下存在 **{len(active_change_dirs)}** 个变更目录（>3：`{', '.join(active_change_dirs[:6])}`），"
+                  "建议将已完成项归档：`python3 scripts/check-feature-list.py --archive-change <slug>`。"
+              )
+          bloat_summary = (
+              f"PASS（活跃 passing={active_passing_count}，changes={len(active_change_dirs)}）"
+              if not bloat_alerts
+              else f"WARN（活跃 passing={active_passing_count}，changes={len(active_change_dirs)}，建议冷归档）"
+          )
+
+          # 文档路径漂移扫描（Doc-Gardening：检查 AGENTS.md 与 .fde/*.md 中引用的本地文件路径）
+          drift_missing = []
+          path_token_re = re.compile(
+              r"`((?:\.fde|\.github|\.githooks|scripts|guardrails|docs|src|schemas)/[A-Za-z0-9._/\-]+)`"
+          )
+          scan_docs = []
+          if pathlib.Path("AGENTS.md").is_file():
+              scan_docs.append(pathlib.Path("AGENTS.md"))
+          if pathlib.Path(".fde").is_dir():
+              scan_docs.extend(sorted(pathlib.Path(".fde").glob("*.md")))
+
+          for doc_file in scan_docs:
+              text = doc_file.read_text(encoding="utf-8", errors="replace")
+              for m in path_token_re.finditer(text):
+                  ref = m.group(1).rstrip("/")
+                  # 跳过本地私密目录、占位路径、通配符或尚未创建的规划代码目录前缀
+                  if (
+                      ref.startswith(".fde/local")
+                      or ref.startswith("src/")
+                      or ref.startswith("schemas/")
+                      or "*" in ref
+                      or "<" in ref
+                      or "[" in ref
+                      or "xxx" in ref.lower()
+                  ):
+                      continue
+                  if not pathlib.Path(ref).exists():
+                      drift_missing.append((str(doc_file), ref))
+          drift_missing = sorted(set(drift_missing))
+
+          dead_preview = []
+          dc_path = pathlib.Path(dead_code_log)
+          if dc_path.is_file():
+              dead_preview = [ln for ln in dc_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()][:15]
+
+          lines = [
+              f"# 🧹 FDE 周度上下文卫生、死代码与错题免疫巡检报告（{today}）",
+              "",
+              "> 本报告由 `.github/workflows/fde-weekly-hygiene.yml` 自动生成，用于驱动团队每周五 **Loop 2 自免疫闭环与 Doc-Gardening 熵减**。",
+              "",
+              "## 1. 基础健康度总览",
+              "",
+              "| 巡检项 | 状态 |",
+              "| :--- | :--- |",
+              f"| **`AGENTS.md` 行数红线（≤120 行）** | {agents_status} |",
+              f"| **门禁造红自证（`test-guardrails.sh --inject-bug`）** | {guardrail_status} |",
+              f"| **确定性死代码扫描（`knip`/`vulture`）** | {dead_code_status} |",
+              f"| **文档路径漂移（`AGENTS.md` & `.fde/*.md`）** | {'PASS（0 处失效引用）' if not drift_missing else f'WARN（{len(drift_missing)} 处失效路径引用）'} |",
+              f"| **`.fde/` 防膨胀冷归档巡检（passing ≤15 / changes ≤3）** | {bloat_summary} |",
+              f"| **过去 7 天 `fix/bug/revert/hotfix` 提交数** | {len(commits)} 条 |",
+              f"| **`.fde/05-incidents-and-lessons.md` 未免疫条目** | {len(open_incidents)} 条 |",
+              "",
+              "## 2. 过去 7 天高频修复热点文件 Top 10（`make-it-impossible` 候选）",
+              "",
+          ]
+
+          if hotspots:
+              lines += ["| 文件路径 | 7 天修复次数 | 建议动作 |", "| :--- | :---: | :--- |"]
+              for fpath, cnt in hotspots:
+                  action = "🔥 ≥2 次：触发 `fde-feedback-flywheel` 补造红夹具与硬门禁" if cnt >= 2 else "观察"
+                  lines.append(f"| `{fpath}` | {cnt} | {action} |")
+          else:
+              lines.append("- 过去 7 天未检出高频 `fix/bug/revert/hotfix` 热点提交。")
+
+          lines += ["", "## 3. 文档路径漂移与死代码摘录（Doc-Gardening）", ""]
+          if drift_missing:
+              lines += ["| 来源文档 | 失效引用路径 |", "| :--- | :--- |"]
+              for dsrc, dref in drift_missing[:20]:
+                  lines.append(f"| `{dsrc}` | `{dref}` |")
+          else:
+              lines.append("- 文档路径漂移检查：0 处失效本地路径引用。")
+          if dead_preview:
+              lines += ["", "死代码扫描前 15 行摘录：", "```text"] + dead_preview + ["```"]
+
+          lines += ["", "## 4. 过去 7 天相关修复提交明细（最多显示 15 条）", ""]
+          if commits:
+              for c in commits[:15]:
+                  lines.append(f"- `{c}`")
+          else:
+              lines.append("- 无。")
+
+          lines += [
+              "",
+              "## 5. 本周五团队行动清单（Loop 2 闭环）",
+              "",
+              "- [ ] 对 7 天修复 ≥2 次的同类问题，使用 `Bug → Guardrail` Issue 模板补齐 `bad/good` 造红夹具并跑通 `fde-prose-to-lint`；",
+              "- [ ] 清理上述文档路径漂移与死代码条目，保持 `AGENTS.md ≤ 120` 行（严守 `HOLD` 外部契约）；",
+              "- [ ] `.fde/` 防膨胀冷归档：运行 `python3 scripts/check-feature-list.py --file .fde/feature-list.json --archive --dry-run`（确认后去掉 `--dry-run`）并将已完成需求移入冷库 `python3 scripts/check-feature-list.py --archive-change <slug>`；",
+              "- [ ] 复核下方过去 7 天 PR 审查反驳评论（如有），将重复误报提炼为 1 行规则补入 `REVIEW.md`；",
+              "- [ ] 核查 `.fde/05-incidents-and-lessons.md` 中 `Rule of 3 >= 3` 的通用模式，规划脱敏反哺底座。",
+          ]
+          if bloat_alerts:
+              lines += ["", "### 📦 本周触发的冷归档提醒", ""] + [f"- {b}" for b in bloat_alerts]
+
+          pathlib.Path("/tmp/fde-weekly-hygiene-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Create or update Weekly Hygiene GitHub Issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            let report = fs.readFileSync("/tmp/fde-weekly-hygiene-report.md", "utf8");
+            const { owner, repo } = context.repo;
+
+            // 吸收 Anthropic 实践：扫描近 7 天 PR 审查回复，汇总待反哺至 REVIEW.md 的人工纠偏线索
+            try {
+              const since = new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString();
+              const reviewComments = await github.rest.pulls.listReviewCommentsForRepo({
+                owner,
+                repo,
+                since,
+                per_page: 50,
+              });
+              const humanReplies = (reviewComments.data || [])
+                .filter((c) => c.in_reply_to_id && c.user && c.user.type === "User")
+                .slice(0, 10);
+              if (humanReplies.length > 0) {
+                const lines = ["", "## 6. 近 7 天 PR 审查人工回复线索（供反哺 `REVIEW.md`）", ""];
+                for (const c of humanReplies) {
+                  const snippet = String(c.body || "").replace(/\s+/g, " ").slice(0, 90);
+                  lines.push(`- @${c.user.login} on \`${c.path}\`: "${snippet}" ([查看评论](${c.html_url}))`);
+                }
+                report += "\n" + lines.join("\n") + "\n";
+              }
+            } catch (err) {
+              core.info(`Skip PR review comment mining: ${err.message}`);
+            }
+            const labelName = "fde-hygiene";
+            const issueTitle = "[FDE Weekly Hygiene] 周度上下文清淤与错题自免疫巡检";
+
+            // 确保标签存在
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: labelName });
+            } catch (err) {
+              if (err.status === 404) {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: labelName,
+                  color: "0E8A16",
+                  description: "FDE weekly context hygiene & error-to-immunity audit",
+                });
+              }
+            }
+
+            const existing = await github.rest.issues.listForRepo({
+              owner,
+              repo,
+              state: "open",
+              labels: labelName,
+              per_page: 20,
+            });
+            const target = existing.data.find((i) => i.title === issueTitle);
+
+            if (target) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: target.number,
+                body: report,
+              });
+              core.info(`Updated existing weekly hygiene issue #${target.number}`);
+            } else {
+              const created = await github.rest.issues.create({
+                owner,
+                repo,
+                title: issueTitle,
+                body: report,
+                labels: [labelName],
+              });
+              core.info(`Created weekly hygiene issue #${created.data.number}`);
+            }

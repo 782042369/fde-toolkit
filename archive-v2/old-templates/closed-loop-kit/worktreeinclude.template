@@ -1,0 +1,13 @@
+# ==============================================================================
+# .worktreeinclude — 并行 Worktree 自动共享的本地非入库文件清单
+# ------------------------------------------------------------------------------
+# 当 Coordinator / Claude Code 派生隔离 git worktree 给并行 Builder 时，
+# 下列位于 .gitignore 中的本地配置与脱敏样例会被自动映射/复制到新 Worktree，
+# 避免每个子代理手动重配环境，同时严禁将敏感文件提交进 Git。
+# ==============================================================================
+
+.env.local
+.env.test
+.fde/local/raw-samples/
+.fde/local/ai-growth-tools-context-card.md
+.fde/local/client-context-switch-card.md

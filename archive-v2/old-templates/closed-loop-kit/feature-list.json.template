@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "project": "__CLIENT_SLUG__",
+  "features": [
+    {
+      "id": "F-001",
+      "title": "示例特性：完成核心边界 ACL 适配与最小端到端切片",
+      "zone": "yellow",
+      "priority": "P0",
+      "depends_on": [],
+      "acceptance_criteria": [
+        "外部脏数据输入在 src/acl/ 出口处通过强类型 Schema 校验，非法字段返回显式结构化错误",
+        "至少覆盖 3 条脱敏真实边界样本并运行 verify-loop.sh 全绿"
+      ],
+      "verify_cmd": "bash scripts/verify-loop.sh --with-guardrail-self-test",
+      "locked": false,
+      "status": "todo",
+      "verified_patch_id": "",
+      "evidence": "",
+      "rulings": []
+    }
+  ]
+}

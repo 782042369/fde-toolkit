@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.0",
+  "description": "FDE 门禁造红自证夹具清单：每条 bad 样本必须触发对应 rule_id（RED），每条 good 样本必须零命中（GREEN）。",
+  "fixtures": [
+    {
+      "rule_id": "fde-ts-no-cross-layer-db-in-green",
+      "language": "TypeScript",
+      "tool": "ast-grep",
+      "bad": "bad/bad-cross-layer.ts",
+      "bad_virtual_path": "src/workflows/bad-cross-layer.ts",
+      "good": "good/good-acl-service.ts",
+      "good_virtual_path": "src/workflows/good-acl-service.ts",
+      "expect_message_contains": "正确替代写法",
+      "description": "禁止绿色探索区绕过黄色 ACL 直接导入数据库/ORM 驱动"
+    },
+    {
+      "rule_id": "fde-ts-no-empty-catch",
+      "language": "TypeScript",
+      "tool": "ast-grep",
+      "bad": "bad/bad-swallow-catch.ts",
+      "bad_virtual_path": "src/workflows/bad-swallow-catch.ts",
+      "good": "good/good-acl-service.ts",
+      "good_virtual_path": "src/workflows/good-acl-service.ts",
+      "expect_message_contains": "正确替代写法",
+      "description": "禁止空的 catch 块静默吞掉异常"
+    },
+    {
+      "rule_id": "fde-py-requests-requires-timeout",
+      "language": "Python",
+      "tool": "ast-grep",
+      "bad": "bad/bad-no-timeout.py",
+      "bad_virtual_path": "src/acl/bad-no-timeout.py",
+      "good": "good/good-timeout-client.py",
+      "good_virtual_path": "src/acl/good-timeout-client.py",
+      "expect_message_contains": "正确替代写法",
+      "description": "禁止调用不带 timeout= 参数的 requests/httpx 网络请求"
+    },
+    {
+      "rule_id": "fde-py-no-hardcoded-secrets-or-prod-endpoints",
+      "language": "Python",
+      "tool": "ast-grep",
+      "bad": "bad/bad-hardcoded-secret.py",
+      "bad_virtual_path": "src/acl/bad-hardcoded-secret.py",
+      "good": "good/good-timeout-client.py",
+      "good_virtual_path": "src/acl/good-timeout-client.py",
+      "expect_message_contains": "正确替代写法",
+      "description": "禁止在 Python 源码中硬编码 API Key/Token 或生产环境域名"
+    }
+  ]
+}

@@ -1,0 +1,507 @@
+name: FDE PR Gate
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - labeled
+      - unlabeled
+      - ready_for_review
+  merge_group:
+    types:
+      - checks_requested
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: fde-pr-gate-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fde-pr-gate:
+    name: FDE PR Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (full history for merge-base & patch-id)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js (when package.json exists in root or frontend/)
+        if: hashFiles('package.json', 'frontend/package.json', 'web/package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+        # 缓存提示（@0xRajat 实战避雷）：若引入 actions/cache，请仅在 main 分支写缓存、PR 分支只读，防并发 PR 驱逐热缓存。
+
+      - name: Install ast-grep CLI (prefer ast-grep to avoid Ubuntu /usr/bin/sg clash)
+        if: hashFiles('guardrails/ast-grep-rules.yml', 'ast-grep-rules.yml', '.ast-grep/rules.yml', 'sgconfig.yml') != ''
+        run: |
+          if ! command -v ast-grep >/dev/null 2>&1; then
+            python3 -m pip install --quiet ast-grep-cli
+          fi
+          ast-grep --version
+
+      - name: Check Database Migration Collision (duplicate version / multiple Alembic heads)
+        id: migration_check
+        run: |
+          python3 - <<'PY'
+          import collections
+          import pathlib
+          import re
+          import sys
+
+          errors = []
+          mig_dirs = [
+              pathlib.Path("migrations"),
+              pathlib.Path("backend/migrations"),
+              pathlib.Path("migrations/versions"),
+              pathlib.Path("backend/migrations/versions"),
+              pathlib.Path("alembic/versions"),
+              pathlib.Path("backend/alembic/versions"),
+          ]
+          seen_dirs = []
+          for d in mig_dirs:
+              if d.is_dir() and d.resolve() not in seen_dirs:
+                  seen_dirs.append(d.resolve())
+                  # 1. 检查重复数字版本号前缀（如两个 0370_*.sql / 0370_*.py 并行合并撞库）
+                  num_map = collections.defaultdict(list)
+                  alembic_revs = {}
+                  alembic_downs = set()
+                  for f in sorted(d.iterdir()):
+                      if not f.is_file() or f.name.startswith("__"):
+                          continue
+                      m_num = re.match(r"^(\d{3,})[_\-]", f.name)
+                      if m_num:
+                          num_map[m_num.group(1)].append(str(f))
+                      if f.suffix == ".py":
+                          txt = f.read_text(encoding="utf-8", errors="replace")
+                          m_rev = re.search(r"""(?m)^revision(?:\s*:\s*[^=]+)?\s*=\s*['"]([^'"]+)['"]""", txt)
+                          m_down = re.search(r"""(?m)^down_revision(?:\s*:\s*[^=]+)?\s*=\s*(.+)$""", txt)
+                          if m_rev:
+                              rev = m_rev.group(1).strip()
+                              if rev in alembic_revs:
+                                  errors.append(f"Alembic 重复 revision `{rev}`: {alembic_revs[rev]} 与 {f}")
+                              alembic_revs[rev] = str(f)
+                              if m_down:
+                                  for dref in re.findall(r"""['"]([^'"]+)['"]""", m_down.group(1)):
+                                      alembic_downs.add(dref)
+                  for ver, files in sorted(num_map.items()):
+                      if len(files) > 1:
+                          errors.append(f"检测到并发重复迁移编号 `{ver}`（极易引发合并后线上撞库）: {', '.join(files)}")
+                  if len(alembic_revs) > 1:
+                      heads = [r for r in alembic_revs if r not in alembic_downs]
+                      if len(heads) > 1:
+                          errors.append(f"检测到 Alembic 多头分叉（heads={heads}），请合并分支迁移链后再提 PR")
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print(">>> [PASS] migration-collision-check (零重复编号与 Alembic 多头分叉)")
+          PY
+
+      - name: Analyze PR governance split, state.md guard & Tier 0/1/2 risk classification
+        id: pr_policy
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          base_sha = os.environ["BASE_SHA"]
+          head_sha = os.environ["HEAD_SHA"]
+          labels = set(json.loads(os.environ.get("PR_LABELS", "[]")))
+
+          files_raw = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{base_sha}...{head_sha}"], text=True
+          )
+          changed = [f.strip() for f in files_raw.splitlines() if f.strip()]
+
+          diff_proc = subprocess.Popen(
+              ["git", "diff", f"{base_sha}...{head_sha}"], stdout=subprocess.PIPE
+          )
+          pid_out = subprocess.check_output(
+              ["git", "patch-id", "--stable"], stdin=diff_proc.stdout, text=True
+          )
+          diff_proc.wait()
+          patch_id = pid_out.split()[0][:12] if pid_out.strip() else "clean"
+
+          gov_re = re.compile(
+              r"^(AGENTS\.md|REVIEW\.md|guardrails/|\.fde/guardrail-fixtures/|\.githooks/|\.github/workflows/|"
+              r"\.github/CODEOWNERS|(.*/)?skills/|\.agents/skills/|\.cursor/skills/|"
+              r"scripts/(verify-loop|test-guardrails|setup-branch-protection|check-commit-msg|check-dangerous-cmd|smoke-runtime|fde-auto-pr)\.sh|"
+              r"scripts/(eval-runner|check-feature-list)\.py)"
+          )
+          doc_only_re = re.compile(
+              r"^(docs/|README\.md|\.fde/(0[1-5]-.*\.md|changes/|solutions/|archive/)|"
+              r"\.github/pull_request_template\.md|\.github/ISSUE_TEMPLATE/|.*\.(md|txt)$)"
+          )
+          test_only_re = re.compile(r"^((backend/|frontend/)?tests?/|.*\.(test|spec)\.(ts|tsx|js|jsx|py)$)")
+          migration_re = re.compile(r"^((backend/)?migrations/|(.*/)?alembic/versions/)")
+          deps_re = re.compile(
+              r"^((frontend/|backend/|web/)?(package\.json|pnpm-lock\.yaml|pyproject\.toml|uv\.lock|requirements\.txt)|"
+              r"Dockerfile.*|docker-compose.*\.yml)$"
+          )
+          red_re = re.compile(r"^((backend/)?src/core/|(.*/)?(auth|rbac|billing)/)")
+          yellow_re = re.compile(r"^((backend/)?src/acl/|(backend/)?src/schemas/|schemas/|(.*/)?adapters/)")
+          green_re = re.compile(r"^((backend/)?src/(workflows|prompts|ui|features)/|frontend/|web/)")
+
+          gov_files = []
+          biz_files = []
+          zones = set()
+          tier2_reasons = []
+          touched_state_md = False
+
+          for path in changed:
+              if path == ".fde/state.md":
+                  touched_state_md = True
+              if gov_re.match(path):
+                  gov_files.append(path)
+                  zones.add("GOVERNANCE")
+                  tier2_reasons.append(f"治理区({path})")
+              elif not doc_only_re.match(path) and path != ".fde/state.md":
+                  biz_files.append(path)
+
+              if migration_re.match(path):
+                  zones.add("MIGRATION")
+                  tier2_reasons.append(f"数据库迁移({path})")
+              elif deps_re.match(path):
+                  zones.add("DEPS")
+                  tier2_reasons.append(f"依赖/容器配置({path})")
+              elif red_re.match(path):
+                  zones.add("RED")
+                  tier2_reasons.append(f"红区({path})")
+              elif yellow_re.match(path):
+                  zones.add("YELLOW")
+                  tier2_reasons.append(f"黄区({path})")
+              elif green_re.match(path):
+                  zones.add("GREEN")
+              elif test_only_re.match(path) or doc_only_re.match(path):
+                  zones.add("DOCS/TESTS")
+              elif not gov_re.match(path) and path != ".fde/state.md":
+                  zones.add("OTHER")
+                  tier2_reasons.append(f"未归类路径({path})")
+
+          errors = []
+
+          # 1. 业务 PR vs 治理 PR 解耦门禁
+          mixed_gov_biz = bool(gov_files) and bool(biz_files)
+          gov_override = "governance-allowed" in labels
+          if mixed_gov_biz and not gov_override:
+              errors.append(
+                  "检测到同一 PR 同时修改业务代码与治理/护栏文件（违反业务与治理 PR 解耦红线）。"
+                  "请拆分为独立治理 PR，或在紧急例外时由维护者添加标签 `governance-allowed`。"
+              )
+
+          # 2. 多人 .fde/state.md 防冲突门禁
+          state_override = "state-sync-override" in labels
+          if touched_state_md and not state_override:
+              errors.append(
+                  "禁止在 PR 中手工修改 `.fde/state.md`（由主干 CI `fde-main-state-sync.yml` 串行自动维护）。"
+                  "请执行 `git checkout origin/main -- .fde/state.md` 还原，或贴 `state-sync-override` 例外标签。"
+              )
+
+          # 3. Tier 0 / Tier 1 / Tier 2 分级自动合并资格判定
+          if tier2_reasons:
+              risk_tier = "Tier-2"
+              auto_merge_eligible = False
+          elif changed and all(doc_only_re.match(p) or test_only_re.match(p) for p in changed):
+              risk_tier = "Tier-0"
+              auto_merge_eligible = True
+          elif changed and zones.issubset({"GREEN", "DOCS/TESTS"}):
+              risk_tier = "Tier-1"
+              auto_merge_eligible = True
+          else:
+              risk_tier = "Tier-2"
+              auto_merge_eligible = False
+
+          zone_list = sorted(zones) if zones else ["DOCS/OTHER"]
+          summary = {
+              "changed_count": len(changed),
+              "patch_id": patch_id,
+              "head_sha": head_sha[:7],
+              "zones": zone_list,
+              "risk_tier": risk_tier,
+              "auto_merge_eligible": auto_merge_eligible,
+              "tier2_reasons": tier2_reasons[:6],
+              "gov_files": gov_files[:10],
+              "biz_files": biz_files[:10],
+              "mixed_gov_biz": mixed_gov_biz,
+              "gov_override": gov_override,
+              "touched_state_md": touched_state_md,
+              "state_override": state_override,
+              "policy_errors": errors,
+          }
+
+          with open("/tmp/fde-pr-policy.json", "w", encoding="utf-8") as fp:
+              json.dump(summary, fp, ensure_ascii=False, indent=2)
+
+          gh_out = os.environ.get("GITHUB_OUTPUT")
+          if gh_out:
+              with open(gh_out, "a", encoding="utf-8") as fp:
+                  fp.write(f"patch_id={patch_id}\n")
+                  fp.write(f"zones={','.join(zone_list)}\n")
+                  fp.write(f"risk_tier={risk_tier}\n")
+                  fp.write(f"auto_merge_eligible={'true' if auto_merge_eligible else 'false'}\n")
+                  fp.write(f"policy_status={'FAIL' if errors else 'PASS'}\n")
+
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+          PY
+
+      - name: Check Chinese Conventional Commits (PR title & commits)
+        id: commit_check
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ ! -f "scripts/check-commit-msg.sh" ]; then
+            echo "::warning::未找到 scripts/check-commit-msg.sh，跳过提交规范检查"
+            exit 0
+          fi
+          rc=0
+          bash scripts/check-commit-msg.sh --label "PR 标题" --msg "${PR_TITLE}" || rc=1
+          bash scripts/check-commit-msg.sh --range "${BASE_SHA}..${HEAD_SHA}" || rc=1
+          exit "${rc}"
+
+      - name: Check Anti-Tamper Feature List (.fde/feature-list.json)
+        id: feature_list_check
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          if [ ! -f ".fde/feature-list.json" ] || [ ! -f "scripts/check-feature-list.py" ]; then
+            echo ">>> [INFO] 未检测到 .fde/feature-list.json 或 scripts/check-feature-list.py，跳过防篡改特性账本校验。"
+            exit 0
+          fi
+          EXTRA_ARGS=""
+          if printf '%s' "${PR_LABELS}" | grep -Fq '"governance-allowed"'; then
+            EXTRA_ARGS="--allow-spec-edit"
+            echo ">>> [INFO] 检测到 governance-allowed 标签，放行合法规格编辑（仍校验 Schema 与 passing 证据）。"
+          fi
+          python3 scripts/check-feature-list.py --file .fde/feature-list.json --base "${BASE_SHA}" ${EXTRA_ARGS}
+
+      - name: Run FDE Deterministic Verify Loop (CI + Guardrail Self-Test + Conditional Eval)
+        id: verify_loop
+        continue-on-error: true
+        run: |
+          set +e
+          EXTRA_ARGS=""
+          EVAL_ENABLED="false"
+          if [ -f ".fde/evals/golden-cases.json" ] || [ -n "${FDE_EVAL_CMD:-}" ]; then
+            EXTRA_ARGS="--with-eval"
+            EVAL_ENABLED="true"
+          else
+            echo ">>> [INFO] 未检测到 .fde/evals/golden-cases.json 且未设置 FDE_EVAL_CMD（当前为 Gear 1/2），跳过 --with-eval；升至 Gear 3 后自动开启。"
+          fi
+          echo "eval_enabled=${EVAL_ENABLED}" >> "$GITHUB_OUTPUT"
+          bash scripts/verify-loop.sh --ci --with-guardrail-self-test ${EXTRA_ARGS} 2>&1 | tee /tmp/fde-verify-loop.log
+          rc=${PIPESTATUS[0]}
+          echo "exit_code=${rc}" >> "$GITHUB_OUTPUT"
+          exit "${rc}"
+
+      - name: Post or update sticky PR Gate Summary & Manage auto-merge-eligible label
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        env:
+          VERIFY_OUTCOME: ${{ steps.verify_loop.outcome }}
+          POLICY_OUTCOME: ${{ steps.pr_policy.outcome }}
+          MIGRATION_OUTCOME: ${{ steps.migration_check.outcome }}
+          COMMIT_OUTCOME: ${{ steps.commit_check.outcome }}
+          FEATURE_OUTCOME: ${{ steps.feature_list_check.outcome }}
+          EVAL_ENABLED: ${{ steps.verify_loop.outputs.eval_enabled }}
+          ENABLE_GREEN_AUTO_MERGE: ${{ vars.FDE_ENABLE_GREEN_AUTO_MERGE || 'false' }}
+        with:
+          script: |
+            const fs = require("fs");
+            const marker = "<!-- fde-pr-gate-summary -->";
+
+            let policy = {
+              patch_id: "unknown",
+              head_sha: context.payload.pull_request.head.sha.slice(0, 7),
+              zones: ["UNKNOWN"],
+              risk_tier: "Tier-2",
+              auto_merge_eligible: false,
+              tier2_reasons: [],
+              policy_errors: [],
+              gov_override: false,
+              changed_count: 0,
+            };
+            if (fs.existsSync("/tmp/fde-pr-policy.json")) {
+              policy = JSON.parse(fs.readFileSync("/tmp/fde-pr-policy.json", "utf8"));
+            }
+
+            const verifyOutcome = process.env.VERIFY_OUTCOME || "unknown";
+            const policyOutcome = process.env.POLICY_OUTCOME || "unknown";
+            const migrationOutcome = process.env.MIGRATION_OUTCOME || "unknown";
+            const commitOutcome = process.env.COMMIT_OUTCOME || "unknown";
+            const featureOutcome = process.env.FEATURE_OUTCOME || "unknown";
+            const evalEnabled = process.env.EVAL_ENABLED === "true";
+            const greenAutoEnabled = process.env.ENABLE_GREEN_AUTO_MERGE === "true";
+
+            const allChecksPass =
+              verifyOutcome === "success" &&
+              policyOutcome === "success" &&
+              migrationOutcome === "success" &&
+              (commitOutcome === "success" || commitOutcome === "skipped") &&
+              (featureOutcome === "success" || featureOutcome === "skipped");
+
+            const canAutoMerge = Boolean(policy.auto_merge_eligible) && allChecksPass && greenAutoEnabled;
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const labelName = "auto-merge-eligible";
+
+            // 仅在启用 FDE_ENABLE_GREEN_AUTO_MERGE=true 且全绿的 Tier-0/1 PR 上颁发标签；否则确保移除防绕过
+            const currentLabels = (context.payload.pull_request.labels || []).map((l) => l.name);
+            if (canAutoMerge) {
+              try {
+                await github.rest.issues.getLabel({ owner, repo, name: labelName });
+              } catch (err) {
+                if (err.status === 404) {
+                  await github.rest.issues.createLabel({
+                    owner,
+                    repo,
+                    name: labelName,
+                    color: "0E8A16",
+                    description: "Tier 0/1 low-risk PR verified by FDE PR Gate for Merge Queue auto-merge",
+                  });
+                }
+              }
+              if (!currentLabels.includes(labelName)) {
+                await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [labelName] });
+              }
+            } else if (currentLabels.includes(labelName)) {
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number, name: labelName });
+              } catch (_) {}
+            }
+
+            const zones = policy.zones || [];
+            const reviewTips = [];
+            if (zones.includes("RED") || zones.includes("MIGRATION") || zones.includes("DEPS")) {
+              reviewTips.push("- 🔴 **Tier-2 高危区（Core/迁移/依赖）**：必经 `@CODEOWNERS` 人工审批，核查迁移防撞库、幂等性与 Kill Switch。");
+            }
+            if (zones.includes("YELLOW")) {
+              reviewTips.push("- 🟡 **Tier-2 防腐区（ACL/Schema）**：核查边界 Schema 校验与第三方脏数据测试，等人工一眼拍板。");
+            }
+            if (zones.includes("GOVERNANCE")) {
+              reviewTips.push("- 🛡️ **Tier-2 治理区（AGENTS/REVIEW/护栏/CI）**：核查 `AGENTS.md ≤ 120` 行与 `bad/good` 造红夹具。");
+            }
+            if (policy.auto_merge_eligible) {
+              reviewTips.push(
+                greenAutoEnabled
+                  ? `- 🟢 **${policy.risk_tier} 低风险自动推进**：已通过检查，可使用 Merge Queue / \`fde-auto-pr.sh steward --auto-merge\` 自动合入。`
+                  : `- 🟢 **${policy.risk_tier} 低风险**：CI 全绿可快合（若要开启自动合入，设置仓库变量 \`FDE_ENABLE_GREEN_AUTO_MERGE=true\`）。`
+              );
+            }
+
+            let errorBlock = "";
+            if (policy.policy_errors && policy.policy_errors.length > 0) {
+              errorBlock = "\n### ❌ 治理门禁阻断原因\n" + policy.policy_errors.map((e) => `- ${e}`).join("\n") + "\n";
+            }
+
+            const autoMergeCell = policy.auto_merge_eligible
+              ? (canAutoMerge ? "✅ 已获资格 (`auto-merge-eligible`)" : (greenAutoEnabled ? "⏳ 待检查全绿" : "🔒 符合分级（未开仓库自动合开关）"))
+              : `⛔ 禁止自动合 (${(policy.tier2_reasons || []).slice(0, 2).join(" / ") || "Tier-2 人工审批"})`;
+
+            const body = [
+              marker,
+              "## 🛡️ FDE PR Gate 自动验收摘要 (v2.7)",
+              "",
+              "| 检查项 | 结果 | 详情 |",
+              "| :--- | :---: | :--- |",
+              `| **Head SHA / Patch ID** | \`${policy.head_sha}\` | \`patch_id: ${policy.patch_id}\`（变更 ${policy.changed_count} 文件） |`,
+              `| **风险分级 & 分区** | **\`${policy.risk_tier}\`** | 分区：\`${zones.join(" / ")}\` |`,
+              `| **自动合入资格** | ${autoMergeCell} | 仅 Tier-0/1 可自动进 Merge Queue；Tier-2 必等人类审批 |`,
+              `| **数据库迁移防撞库** | ${migrationOutcome === "success" ? "✅ PASS" : "❌ FAIL"} | 检重复版本号与 Alembic 多头分叉 |`,
+              `| **业务/治理分离 & state.md 防冲突** | ${policyOutcome === "success" ? "✅ PASS" : "❌ FAIL"} | ${policy.gov_override ? "已使用 governance-allowed 例外" : "严格解耦"} |`,
+              `| **中文 Conventional Commits** | ${commitOutcome === "success" ? "✅ PASS" : (commitOutcome === "skipped" ? "⏭️ SKIPPED" : "❌ FAIL")} | 须符合 \`<type>(<scope>): <中文简述>\` |`,
+              `| **防篡改特性账本** | ${featureOutcome === "success" ? "✅ PASS" : (featureOutcome === "skipped" ? "⏭️ SKIPPED" : "❌ FAIL")} | 严禁削弱已锁验收标准 |`,
+              `| **verify-loop（CI + 造红自证${evalEnabled ? " + Eval" : ""}）** | ${verifyOutcome === "success" ? "✅ PASS" : "❌ FAIL"} | 确定性全量检查 |`,
+              errorBlock,
+              "### 分级审查与推进指引（参考 `REVIEW.md`）",
+              ...reviewTips,
+              "",
+              "> 💡 多人协作请在 PR 正文写 `Closes-Feature: F-XXX`（勿手动改共享 `feature-list.json` 翻绿），合并进 `main` 后由主干 CI 自动串行翻绿并同步 `.fde/state.md`。",
+            ].join("\n");
+
+            const comments = await github.rest.issues.listComments({ owner, repo, issue_number, per_page: 100 });
+            const existing = comments.data.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }
+
+      - name: Enforce All PR Gate Checks
+        if: >-
+          steps.migration_check.outcome != 'success' ||
+          steps.verify_loop.outcome != 'success' ||
+          (github.event_name == 'pull_request' && (
+            steps.pr_policy.outcome == 'failure' ||
+            steps.commit_check.outcome == 'failure' ||
+            steps.feature_list_check.outcome == 'failure'
+          ))
+        run: |
+          echo "::error::FDE PR Gate 未通过（请查看上方 PR 摘要与日志修复根因，自动修复硬封顶 ≤2 轮）。"
+          exit 1
+
+  # ============================================================================
+  # 可选跨厂商 PR 二审接线占位模板（Placeholder — 默认关闭）
+  # 若需启用真实跨模型二审，请在此接入单一主审查 Action（如 openai/codex-action 或
+  # anthropics/claude-code-action，严格遵循 REVIEW.md：只读 diff、禁多机器人互怼），
+  # 再设置仓库 Variable `FDE_ENABLE_CROSS_MODEL_REVIEW = true` 与对应 API Key Secret。
+  # ============================================================================
+  cross-model-review:
+    name: Cross-Model Second-Opinion Review (Placeholder)
+    if: github.event_name == 'pull_request' && vars.FDE_ENABLE_CROSS_MODEL_REVIEW == 'true'
+    needs:
+      - fde-pr-gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare Cross-Model Review Diff Packet (Wiring Placeholder)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          git diff --stat "${BASE_SHA}...${HEAD_SHA}" > /tmp/fde-pr-diff-stat.txt
+          echo ">>> [CROSS-MODEL REVIEW PLACEHOLDER] PR #${PR_NUMBER} diff stat ready."
+          cat /tmp/fde-pr-diff-stat.txt
+          echo "::warning::cross-model-review 当前为接线占位模板，尚未调用真实外部模型；请按 REVIEW.md 接入单一审查 Action 后使用。"

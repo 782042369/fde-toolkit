@@ -1,0 +1,8 @@
+# 错题免疫与底座反哺账本（Incidents & Lessons）
+
+> **状态机流转**：`open` → `fixture_ready` → `enforced` → `prose_deleted` → `productized`（外部平台/合规不可机械化项标为 `hold_documented`）。
+> **免疫闸门**：仅对 `repeat_count >= 2`、红区安全/数据完整性事故或线上 Shadow 失败簇触发硬门禁编译；单次偶发笔误先记观察，防过度工程化。
+
+| incident_id | 来源 (Source) | 错因摘要 | 重复次数 | 落点层 (L1–L7) | 门禁/规则 ID | 夹具路径 | 状态 (Status) | 跨客户复用计数 (Rule of 3) |
+| :--- | :--- | :--- | :---: | :---: | :--- | :--- | :--- | :---: |
+| INC-000 | template-seed | 示例：绿区绕过 ACL 直连客户底层 DB | 2 | L2 | `fde-ts-no-cross-layer-db-in-green` | `.fde/guardrail-fixtures/bad/bad-cross-layer.ts` | `enforced` | 1 |

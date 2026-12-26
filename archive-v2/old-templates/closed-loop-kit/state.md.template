@@ -1,0 +1,27 @@
+---
+project: "__CLIENT_SLUG__"
+gear: __GEAR__
+mode: "__MODE__"
+stage: "discovery"
+active_gate: "Gate-1"
+last_verified_sha: "unverified"
+last_verified_patch_id: "unverified"
+last_verified_status: "PENDING"
+agents_md_lines: __AGENTS_LINES__
+open_incidents: 0
+next_recommended_skill: "fde-reverse-interview"
+updated_at: "__DATE__"
+---
+
+# FDE 闭环状态账本（__CLIENT_SLUG__）
+
+> 本文件严格控制在 60 行以内，由 `verify-loop.sh --update-state` 与闭环 Skills 共同维护。
+
+## 当前目标与活跃阻塞
+- **当前聚焦**：完成 Phase A 反向采访与五问门禁，锁定 `.fde/01-outcome-spec.md`
+- **活跃阻塞**：无
+
+## 最近闭环流水（仅保留最近 5 条）
+| 日期 | Loop | 动作 / Skill | 结果 | Commit SHA |
+| :--- | :--- | :--- | :--- | :--- |
+| __DATE__ | Loop 3 | `fde-init.sh --gear __GEAR__ --stack __STACK__` | INIT | unverified |

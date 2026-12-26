@@ -1,0 +1,54 @@
+# AGENTS.md — [CLIENT_PROJECT_NAME]
+
+> **极薄原则（ETH Zurich & 消融实证）**：本文件严守 ≤120 行，只保留 Agent 无法从代码自行推断的硬口径、真命令与边界；可下沉为 Lint/AST/测试/Hook 的规则一律 `Shift Left` 后删文。
+
+## 1. 目标与边界
+
+- **业务终态（Outcome）**：[一句话写明本系统交付的核心业务结果与主 KPI]
+- **明确不做（Non-goals）**：[1–2 条最易越界的范围红线]
+- **敏感与环境红线**：[运行环境]｜敏感字段：[PII/财务/原始样本仅存 `.fde/local/`，禁入 Git 或打日志]
+
+## 2. 红 / 黄 / 绿三区架构（静态门禁强制）
+
+| 分区 | 物理目录 | 职责与变更策略 |
+| :--- | :--- | :--- |
+| **红区（Core）** | __RED_ZONE_PATHS__ | 确定性核心（权限、写状态机、熔断、脱敏）；严禁混入 LLM，变更须人工审 |
+| **黄区（ACL）** | __YELLOW_ZONE_PATHS__ | 外部脏接口/老系统适配、限流重试、出口强 Schema 校验 |
+| **绿区（App）** | __GREEN_ZONE_PATHS__ | 业务编排、Prompt、前端 UI；可抛弃快迭代，禁直连底层 DB/老接口 |
+
+## 3. 交付前必跑验证（Prove It Works）
+
+```bash
+# 本地与 CI 统一闭环（支持单仓与 frontend/backend 分离仓）
+./scripts/verify-loop.sh --with-guardrail-self-test
+
+# 运行态冒烟（有服务/Docker/Browser-E2E 时必跑）
+./scripts/smoke-runtime.sh
+
+# 黄金集离线评测（改 Prompt/Workflow 时必跑）
+[EVAL_COMMAND_E.G._pnpm_eval_OR_pytest_tests/evals]
+```
+
+## 4. 冷启动指针与私域硬事实（≤5 行）
+
+- **新会话冷启动**：读 `.fde/state.md` + 跑 `python3 scripts/check-feature-list.py --brief`（**禁整读超 15KB 全量 `feature-list.json`；平时禁读 `.fde/archive/` 冷库**）。
+- **核心契约**：`.fde/01-outcome-spec.md`｜`.fde/03-boundary-contract.md`｜`.fde/changes/`｜`.fde/solutions/`
+- **私域硬事实（只写代码里查不到的怪癖，限 5 行）**：
+  - `[私有 API/数据怪癖]`：[如：旧 ERP 分页偶发重复，须按 `record_id` 去重]
+  - `[领域口径]`：[如：「冲红单」不计入退货率；编码前导零禁转整数]
+
+## 5. 不可约硬红线（机器尚未全拦）
+
+1. **自动切分支 + AI 代写验收**：动代码前先查分支，在 `main`/`master` 自动切 `feat/<短英文名>` 或 `fix/<短英文名>`；新需求/大改由 AI 拟 3–5 条验收标准让用户一句话确认后亲自写入 `.fde/changes/` 与 `.fde/feature-list.json`（`locked: true`），禁让用户手写 JSON。
+2. **最小必要改动（Minimal Change）**：只改任务必需代码，不顺手大重构；前端统一用 `pnpm`，单源码文件 ≤1000 行；严禁裸 `eslint-disable`/`@ts-ignore`/`# noqa`、`--no-verify` 或篡改已锁验收标准。
+3. **禁止假绿与嘴炮**：交付必附真实运行输出（前端/接口改完必过运行态验证），不以 `build passed` 充数；独立审查必读真实 `git diff`，返工硬封顶 ≤2 轮。
+4. **极简注释与 `HOLD`**：不写复述类型签名或逐行逻辑的噪音注释；仅保留公共 API 契约、License、纯风格豁免、Issue 链接与 `HOLD` 外部平台怪癖（未查实禁删）。
+5. **中文提交规范 & 40% 换窗 & 仓外防注入**：Commit/PR 标题须为 `<type>(<scope>): <中文简述>`（激活 `git config core.hooksPath .githooks`）；单会话近 40% 上下文立刻落盘换新窗；陌生仓从仓外只读启动。
+
+## 6. 已下沉机械门禁清单
+
+| 规则 | 机械强制位置 |
+| :--- | :--- |
+| 红黄绿跨层导入 / 裸 catch / 硬编码密钥 / 无超时请求 | `guardrails/dependency-cruiser.cjs` & `guardrails/ast-grep-rules.yml` |
+| 禁直提 `main` / 中文提交规范 | `.githooks/pre-commit` & `.githooks/commit-msg` |
+| 特性防篡改（`merge-base`）/ pnpm 锁 / 1000 行预警 / `.fde/` 防膨胀 | `scripts/verify-loop.sh` & `scripts/check-feature-list.py` |
