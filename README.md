@@ -88,4 +88,4 @@ bash 05-templates/starter/fde-init-lite.sh --target /path/to/repo --name my-proj
 2. **告别千行万能脚本**：用贴合项目的 `scripts/check.sh`（≤80 行）和 `.fde/acceptance.md` 替代 1,091 行 `verify-loop.sh`、753 行 `check-feature-list.py`、634 行 `eval-runner.py` 与 448 行造红夹具套件。
 3. **高价值组件改为按需取用**：`REVIEW.md`、`CODEOWNERS`、数据库迁移防撞库 CI（`pr-check.yml`）、`setup-branch-protection.sh` 和静态规则素材保留在 `05-templates/extras/`，开局不盲塞、上规模再取。
 4. **通用与个人解耦**：本工具箱不绑定任何特定个人记忆库；跨项目个人习惯统一提示放到各自 AI 宿主的全局规则、Hooks 或个人记忆工具。
-5. **实证依据**：见 [`01-raw-sources/x-dec2026-poteto-restrained-audit.md`](01-raw-sources/x-dec2026-poteto-restrained-audit.md)。旧版全部文件完好留档于 `archive-v2/`，零物理删除。
+5. **实证依据**：见 [`01-raw-sources/x-dec2026-poteto-restrained-audit.md`](01-raw-sources/x-dec2026-poteto-restrained-audit.md) 与 [`01-raw-sources/x-dec2026-deep-workflows-audit.md`](01-raw-sources/x-dec2026-deep-workflows-audit.md)。旧版全部文件完好留档于 `archive-v2/`，零物理删除。
