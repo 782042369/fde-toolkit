@@ -31,7 +31,7 @@ usage() {
   --health-url <url>        探测服务健康检查端点（要求 HTTP 2xx）
   --expect <substring>      配合 --health-url，断言响应体包含指定关键字
   --compose [file]          校验 docker compose 配置语法（默认自动探测 docker-compose.yml）
-  --e2e-cmd "<cmd>"         执行真实运行态验证命令（如 Playwright 冒烟、API 契约测试、业务 Oracle 脚本）
+  --e2e-cmd "<cmd>"         执行真实运行态验证命令（优先轻量 CLI 如 playwright-cli / agent-browser、API 契约测试或业务 Oracle）
   --timeout <sec>           HTTP 探测超时秒数（默认 10）
   -h, --help                显示帮助
 

@@ -3,8 +3,8 @@
 > **职责切分（吸收 Anthropic 实战经验）**：`AGENTS.md` 管“怎么写代码”，本文件专管“怎么审 PR”。严禁同一仓库挂多个独立审查机器人互怼刷 Commit——**只保留单一主审查视角**，单轮报全所有发现，最多 2 轮收敛。
 
 ## 1. 审查铁律（反自欺）
-1. **必读真实 `git diff`，禁信作者 Summary**：每条阻断意见必须指向具体 `file:line` 或可复现命令输出。
-2. **只读独立裁决**：评审 Agent 严禁拥有文件编辑权，防止私自打补丁或放宽测试糊弄过关。
+1. **必读真实 `git diff` 且防裁判被篡改**：评审规则与检查脚本一律以 `main`/base 分支为准，绝不轻信 PR 分支改松过的规则或作者 Summary；禁信作者自选测试子集结果，每条阻断意见须指向具体 `file:line` 或可复现命令输出。
+2. **只读独立裁决**：评审 Agent 严禁拥有文件编辑权，防止私自打补丁或放宽测试糊弄过关；PR 若修改 `tests/`、`e2e/`、`scripts/check.sh`、`REVIEW.md` 或删除/跳过断言，须显式标出并人工复核（编辑 Hook 拦不住 Shell `sed` 改测试）。
 3. **三档结论分级（防死磕鸡毛蒜皮）**：
    - **`[BLOCKER]`**：规格漏项、红区/权限/资金/迁移漏洞、Mock 假绿、无超时调用、跨层越界 → **必改**；
    - **`[NIT]`**：可改进但无正确性风险的命名/小风格 → **单次提示，不阻塞合入**；
@@ -15,14 +15,15 @@
 
 | 风险层级 | 命中范围 | 审查与合入策略 |
 | :---: | :--- | :--- |
-| **Tier 0** | 纯文档、纯测试、定时清理 | 0 人审批；`PR Check` 全绿即可合入 |
-| **Tier 1** | 纯绿区（`frontend/`、`src/ui/`、`src/features/`、`src/workflows/`、`src/prompts/`）且不碰依赖/迁移 | 发起人自责 + 单一独立评审无 `[BLOCKER]` + CI & 冒烟全绿 → 允许自动合入 |
-| **Tier 2** | 🔴 红区（`core`/`auth`/`rbac`/`billing`）、数据库迁移（`migrations`/`alembic`）、依赖与构建锁（`package.json`/`pnpm-lock.yaml`/`pyproject.toml`/`Dockerfile`）、🟡 黄区（`acl`/`schemas`）、🛡️ 治理区（`AGENTS.md`/`REVIEW.md`/`guardrails`/`.github/`） | **严禁自动合并**；必经 `@CODEOWNERS` 人工审阅批准后再合 |
+| **Tier 0** | 纯文档、纯新增测试（不削弱/删改既有断言）、定时清理 | 0 人审批；`PR Check` 全绿即可合入 |
+| **Tier 1** | 纯绿区（`frontend/`、`src/ui/`、`src/features/`、`src/workflows/`、`src/prompts/`）且不碰依赖/迁移/既有验收门禁 | 发起人自责 + 单一独立评审无 `[BLOCKER]` + CI & 冒烟全绿 → 允许自动合入 |
+| **Tier 2** | 🔴 红区（`core`/`auth`/`rbac`/`billing`）、数据库迁移（`migrations`/`alembic`）、依赖与构建锁（`package.json`/`pnpm-lock.yaml`/`pyproject.toml`/`Dockerfile`）、🟡 黄区（`acl`/`schemas`）、🛡️ 治理与门禁区（`AGENTS.md`/`REVIEW.md`/`scripts/check.sh`/删改既有 `tests/` 或 `e2e/`/关闭检查/`.github/`） | **严禁自动合并**；必经 `@CODEOWNERS` 人工审阅批准后再合 |
 
 ## 3. 多人并行必查项
 - **数据库迁移防撞库**：检查 `migrations/` / `alembic/versions/` 无重复版本号与多头分叉。
 - **共享账本零冲突**：默认只用轻量化 `.fde/acceptance.md`（若大仓仍使用 `.fde/feature-list.json`，多人 PR 不手工翻绿，改由主干串行流程更新）。
-- **历史事故回归**：新增线上 Bug 修复必须附带可重现回归用例，定期抽样构建审查评测集。
+- **历史事故按 Diff 触发复核**：把高频线上事故沉淀为“命中对应目录/符号才激活”的条件检查条（每次只触发 3–10 条防噪声）；严禁对 Flaky 测试加 `sleep`/`skip`/重试刷绿（一律标 `[BLOCKER]`）。
+- **隐式决策透明**：复杂 PR 须在描述或评审回复中附带「需求未明说、实现中自行拍板的设计与权衡清单」。
 
 ## 4. 人类反驳沉淀区（每周五巡检由人类确认增补，限 10 条）
 <!-- 当机器审查误报被人类在 PR 评论驳回 ≥2 次，在此加 1 行精确豁免边界，防止同类误报反复出现 -->
