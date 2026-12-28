@@ -31,7 +31,8 @@ fde-toolkit/
 │   └── extras/                            # 【按需扩展】多人并行或踩坑第 2 次再取用，不默认盲塞
 │       ├── README.md                      # 扩展件使用时机与接入说明
 │       ├── team-github/                   # REVIEW.md、CODEOWNERS、精简 pr-check.yml、分支保护、PR 模板、fde-auto-pr.sh
-│       └── static-rules/                  # ast-grep-rules.yml、dependency-cruiser.cjs 参考素材
+│       ├── static-rules/                  # ast-grep-rules.yml、dependency-cruiser.cjs 参考素材
+│       └── personal-rsi/                  # 个人离线 CoT/轨迹信号扫描脚本与 RSI 复盘协议（绝不塞客户仓）
 ├── 01-raw-sources/                        # 一手研究与 X 实查底稿（含 v3.0 减法依据）
 ├── 04-prompts/                            # 双语 Prompt 参考库
 └── archive-v2/                            # 旧版 v2.x 重型资产留档（零物理删除，需要时可查）

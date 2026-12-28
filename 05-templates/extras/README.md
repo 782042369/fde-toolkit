@@ -19,3 +19,10 @@
 | :--- | :--- | :--- |
 | `ast-grep-rules.yml` | 第 2 次踩到跨层直连 DB、裸 `catch`、硬编码密钥或无超时请求 | **先改成项目真实目录路径**，并在本地/CI 装好 `ast-grep`（注意避开 Ubuntu `/usr/bin/sg` 撞名） |
 | `dependency-cruiser.cjs` | TS/JS 单仓或前后端分离仓需要硬锁模块依赖方向 | **先改成项目真实目录正则**，优先集成进项目原生 ESLint/CI 命令 |
+
+## `personal-rsi/` — 个人离线 RSI 复盘（绝不塞进客户仓）
+
+| 文件 | 什么时候拿出来用 | 注意事项 |
+| :--- | :--- | :--- |
+| `scan-transcript-signals.py` | 每周或大需求收尾，想从高摩擦会话的 CoT/工具轨迹里挖隐式摩擦与误报噪音 | 零外部依赖，只读扫描 Antigravity / Claude Code / Codex 本地日志，默认只出计数不吐原文 |
+| `README.md` | 需要一套带「减法预算 + 硬验真门」的个人离线 RSI 复盘协议与 `/schedule` 口令 | 仅输出只读 diff 提案，人工确认后再分别落进项目 Lint、工具箱 Skill 或个人记忆工具 |
